@@ -23,3 +23,10 @@ dist/
 
 # Logs
 *.log
+/backend/usage.sqlite3*
+
+# Generated document text
+/backend/documents/*.txt
+
+# Local academic documents
+/backend/documents/*.pdf
