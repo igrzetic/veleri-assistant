@@ -1,3 +1,4 @@
+import { revealPanel } from "./motion";
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp } from "lucide-react";
 
@@ -24,7 +25,8 @@ export default function Picker({
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
       }}
       onKeyDown={(event) => {
-        if (event.key === "Escape") {
+        if (event.key === "Escape" && open) {
+          event.preventDefault();
           setOpen(false);
           trigger.current.focus();
         }
@@ -39,7 +41,7 @@ export default function Picker({
         <Arrow size={15} />
       </button>
       {open && !disabled && (
-        <div className="picker-panel" role="group" aria-label={heading}>
+        <div ref={revealPanel} className="picker-panel" role="group" aria-label={heading}>
           <div className="picker-heading">{heading}</div>
           {Object.entries(options).map(([label, id]) => (
             <button type="button" key={id} aria-pressed={value === id}

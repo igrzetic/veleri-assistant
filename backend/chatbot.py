@@ -144,7 +144,7 @@ def daily_limit_error(data: object) -> bool:
 
 def request_model(
     messages: list[dict], model: str, allow_tools: bool = False,
-    level: str | None = None,
+    level: str | None = None, *, expanded_output: bool = False,
 ) -> dict:
     # Check before every inference, including follow-up calls after tool use.
     if daily_usage(ACCOUNT_ID)["exhausted"]:
@@ -170,6 +170,12 @@ def request_model(
         system = {**messages[0], "content": messages[0]
                   ["content"] + "\n" + instruction}
         payload["messages"] = [system, *messages[1:]]
+
+    if expanded_output:
+        payload["max_tokens"] = (
+            {"low": 4800, "medium": 6144, "high": 8192}.get(level or "low", 4800)
+            if model_control(model) == "reasoning" else 2000
+        )
 
     if allow_tools:
         tools = [TOOL]
@@ -225,7 +231,8 @@ def final_text(content):
 def first_choice(result: dict) -> dict:
     choices = result.get("choices")
     if not choices:
-        return {"message": {"content": result.get("response")}}
+        return {"message": {"content": result.get("response")},
+                "finish_reason": result.get("finish_reason")}
     if not isinstance(choices, list) or not isinstance(choices[0], dict):
         raise ValueError("Invalid model choices.")
     if not isinstance(choices[0].get("message"), dict):
@@ -368,13 +375,25 @@ def ask_model(
         sources = json.dumps(attachments, ensure_ascii=False)
         messages[-1]["content"] = f"Documents (JSON): {sources}\nQuestion: {question}"
 
-    first = request_model(
-        messages,
-        model,
-        allow_tools=use_project_documents and bool(PDFS) and not attachments,
-        level=level,
-    )
-    results = [first]
+    results = []
+    retried = False
+
+    def generate(prompt: list[dict], allow_tools: bool = False) -> dict:
+        nonlocal retried
+        result = request_model(prompt, model, allow_tools=allow_tools, level=level)
+        results.append(result)
+        if first_choice(result).get("finish_reason") == "length" or result.get("status") == "incomplete":
+            if not retried:
+                retried = True
+                result = request_model(
+                    prompt, model, allow_tools=allow_tools, level=level, expanded_output=True,
+                )
+                results.append(result)
+            if first_choice(result).get("finish_reason") == "length" or result.get("status") == "incomplete":
+                raise MissingAnswer("The model reached its output limit. Try a shorter request or lower reasoning.")
+        return result
+
+    first = generate(messages, allow_tools=use_project_documents and bool(PDFS) and not attachments)
     message = first_choice(first)["message"]
     calls = message.get("tool_calls") or first.get("tool_calls") or []
     opened, direct_answer = parse_calls(
@@ -395,7 +414,7 @@ def ask_model(
                 "or semester for every rule. Keep separate cases distinct."
             )},
         ]
-        results.append(request_model(follow_up, model, level=level))
+        generate(follow_up)
 
     last = results[-1]
     choice = first_choice(last)
@@ -407,9 +426,6 @@ def ask_model(
             if isinstance(item, dict) and item.get("type") == "message"
         ).strip()
     if not answer:
-        if choice.get("finish_reason") == "length" or last.get("status") == "incomplete":
-            raise MissingAnswer(
-                "Output limit reached before the answer. Try lower reasoning or fewer documents.")
         raise MissingAnswer(
             "The model returned no final answer. Try lower reasoning or another model.")
 
@@ -427,7 +443,7 @@ def ask_model(
 
     result = {
         "answer": answer.strip(),
-        "truncated": choice.get("finish_reason") == "length",
+        "truncated": False,
         "model": last.get("model") or model,
         "requested_model": model,
         "documents": [doc["name"] for doc in attachments] if attachments else opened,

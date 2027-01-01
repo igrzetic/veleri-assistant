@@ -26,6 +26,24 @@ class UsageTest(unittest.TestCase):
         totals = usage.daily_usage(chatbot.ACCOUNT_ID)
         self.assertEqual((totals["tokens"], totals["neurons"]), (0, 0))
 
+    def test_partial_answer_retries_with_more_output_space(self):
+        partial = {"response": "An unfinished", "finish_reason": "length",
+                   "usage": {"total_tokens": 10, "neurons": 1}}
+        complete = {"response": "A complete answer.",
+                    "usage": {"total_tokens": 30, "neurons": 2}}
+        with patch.object(chatbot.requests, "post") as post:
+            post.return_value.json.side_effect = [
+                {"success": True, "result": partial},
+                {"success": True, "result": complete},
+            ]
+            answer = chatbot.ask_model("Test")
+        first, retry = post.call_args_list
+        self.assertGreater(retry.kwargs["json"]["max_tokens"], first.kwargs["json"]["max_tokens"])
+        self.assertEqual((answer["answer"], answer["api_calls"]), ("A complete answer.", 2))
+        self.assertFalse(answer["truncated"])
+        totals = usage.daily_usage(chatbot.ACCOUNT_ID)
+        self.assertEqual((totals["tokens"], totals["neurons"]), (40, 3))
+
     def test_two_calls_counted_only_on_success(self):
         first = {"usage": {"total_tokens": 10, "neurons": 1}}
         last = {"usage": {"total_tokens": 30, "neurons": 2}}

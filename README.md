@@ -75,7 +75,9 @@ Built with React, FastAPI and Cloudflare Workers AI.
 
 - Light and dark themes
 - Responsive layout
-- Resizable sidebar
+- Resizable desktop sidebar and slide-out mobile drawer
+- Settings for automatic sentence capitalization and a choice of gradient or interactive dot-grid wallpaper
+- Copy actions for questions and answers, with per-answer metrics under **Response details**
 - Searchable conversation history
 - Integrated document viewer
 - Animated interface transitions
@@ -461,6 +463,11 @@ Content-Type: application/json
 Chat responses include the generated answer and available
 inference metrics.
 
+Editing a question replaces that turn and the replies that follow it once
+the new answer succeeds. If the provider reports an incomplete response,
+the backend retries once with a larger output budget. A failed edit
+preserves the original conversation.
+
 ## Usage Monitoring
 
 The application tracks AI resource consumption across requests.
@@ -469,11 +476,17 @@ When multiple inference calls are required, usage metrics are
 aggregated to represent the complete interaction.
 
 The application uses a configured daily allowance of
-10,000 neurons and calculates the next reset at midnight UTC.
+10,000 neurons and calculates the next reset at midnight UTC. The sidebar
+shows the reset in local time when the allowance is exhausted.
 
 Usage information is retrieved from Cloudflare Analytics when
 available. A local SQLite database provides fallback tracking
 when analytics are unavailable or delayed.
+
+To enable account totals, set `CLOUDFLARE_ANALYTICS_TOKEN` in
+`backend/.env` to a token with **Account Analytics Read** for the same
+Cloudflare account, then restart the backend. Hover over or tap **Daily usage**
+to see whether the token count comes from the account or the local database.
 
 Local tracking may exclude consumption from other applications
 using the same Cloudflare account.
@@ -486,8 +499,8 @@ from version control.
 Conversation history and saved attachments are stored in the
 browser using IndexedDB.
 
-Theme preferences and model settings are stored using
-Local Storage.
+Theme, wallpaper, auto-capitalization and model preferences are saved in
+local storage.
 
 The backend uses SQLite for usage monitoring.
 

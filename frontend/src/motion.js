@@ -29,3 +29,15 @@ export function bounceDots(element) {
   });
   return () => media.revert();
 }
+
+export function revealPanel(element) {
+  const media = gsap.matchMedia();
+  media.add(motionAllowed, () => {
+    const offset = parseFloat(getComputedStyle(element).getPropertyValue("--offset")) || 4;
+    gsap.fromTo(element, { opacity: 0, y: offset, scale: 0.99 }, {
+      opacity: 1, y: 0, scale: 1, duration: 0.16, ease: "power1.out",
+      clearProps: "opacity,transform",
+    });
+  });
+  return () => media.revert();
+}

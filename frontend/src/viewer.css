@@ -21,10 +21,17 @@
   flex-direction: column;
   height: 100dvh;
   font: 500 14px/1.5 system-ui, sans-serif;
-  background: radial-gradient(ellipse at top left, var(--sky, #5597ef22), transparent 70%),
-    var(--surface, Canvas);
   color: var(--text, CanvasText);
 }
+
+.document-viewer {
+  background: radial-gradient(ellipse at top left, var(--sky, #5597ef22), transparent 70%),
+    var(--surface, Canvas);
+}
+
+.preview-modal.settings-modal { background: var(--surface, Canvas); }
+
+.settings-modal .document-viewer { background: transparent; }
 
 .preview-modal .document-viewer { height: 100%; }
 
@@ -40,14 +47,14 @@
   border-bottom: 1px solid var(--border, #8797aa55);
 }
 
-.document-viewer strong {
+.document-viewer header strong {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.document-viewer :is(button, a) {
+.document-viewer header :is(button, a) {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -62,7 +69,7 @@
   text-decoration: none;
 }
 
-.document-viewer :is(button, a):hover { background: var(--hover, #8797aa33); }
+.document-viewer header :is(button, a):hover { background: var(--hover, #8797aa33); }
 .document-viewer small { padding: 12px 20px; font-size: 13px; }
 
 .document-viewer :is(iframe, pre) {

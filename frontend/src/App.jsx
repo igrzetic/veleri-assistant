@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
-import { CircleAlert, RotateCw, Moon, Sun, Monitor, Search, Ellipsis, Pencil, Trash2, PanelLeftClose, PanelLeftOpen, ArrowUp, Plus, X, FileText, Bot } from "lucide-react";
+import { CircleAlert, RotateCw, Moon, Sun, Monitor, Search, Ellipsis, Pencil, Trash2, PanelLeftClose, PanelLeftOpen, ArrowUp, Plus, X, FileText, Bot, Settings, Copy, Check, ChevronDown, Clock, ArrowDownToLine, ArrowUpFromLine, Cable } from "lucide-react";
 
 import { loadChats, saveChat, deleteChat, normalizeSearch } from "./history";
 import SidebarResize from "./SidebarResize";
@@ -10,7 +10,7 @@ import { documentUrl, previewDocument } from "./previewDocument";
 import Picker from "./Picker";
 import ModelPicker from "./ModelPicker";
 import HealthStatus from "./HealthStatus";
-import { bounceDots, reveal } from "./motion";
+import { revealPanel, bounceDots, reveal } from "./motion";
 import "./App.css";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
@@ -57,8 +57,10 @@ function DailyUsage({ usage, unavailable, resetTime }) {
 
   const used = usage.exhausted ? usage.limit : usage.neurons;
   const verified = usage.exhausted || usage.source === "cloudflare";
-  const percent = Math.floor(100 * used / usage.limit);
-  const summary = verified ? `${percent}%` : "Unverified";
+  const percent = usage.limit > 0 ? Math.min(100, Math.max(0, 100 * used / usage.limit)) : 0;
+  const precision = percent < 1 ? { maximumSignificantDigits: 2 } : { maximumFractionDigits: 2 };
+  const percentageLabel = percent.toLocaleString("hr-HR", precision) + "%";
+  const summary = verified ? percentageLabel : "Unverified";
   const source = usage.source === "cloudflare" ? "Cloudflare neurons"
     : usage.exhausted && usage.neurons < usage.limit ? "Quota confirmed by Cloudflare"
     : usage.source === "pending" ? "Analytics syncing"
@@ -85,16 +87,16 @@ function DailyUsage({ usage, unavailable, resetTime }) {
           <strong>Daily usage</strong>
           <span>{unavailable ? "Offline" : summary}</span>
         </span>
-        {verified && <span className="usage-track" aria-hidden="true">
-          <span style={{ width: `${100 * used / usage.limit}%` }} />
+        {verified && <span className="usage-track" aria-hidden="true" style={{ "--progress": `${percent}%` }}>
+          {percent > 0 && <span />}
         </span>}
       </button>
       <div id="usage-details" hidden={!open}>
         <strong>{usage.exhausted ? "Daily limit reached" : "Daily usage"}</strong>
         {!verified && <div>Account quota could not be confirmed.</div>}
         <div>{used.toLocaleString(undefined, { maximumFractionDigits: 2 })} / {usage.limit.toLocaleString()} neurons{!verified && " recorded locally"}</div>
-        <div>{usage.tokens.toLocaleString()} local tokens</div>
-        <div className="usage-reset">Resets {resetTime}</div>
+        <div>{(usage.account_tokens ?? usage.tokens).toLocaleString()} {usage.account_tokens != null ? "account tokens" : "local tokens"}</div>
+        {usage.exhausted && <div className="usage-reset">Resets {resetTime}</div>}
         <div className="usage-note">{unavailable ? "Last known usage" : source}</div>
       </div>
     </section>
@@ -166,6 +168,70 @@ function Notification({ connection, message, retrying, onRetry, onDismiss }) {
   );
 }
 
+function ResponseDetails({ metrics }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="response-details">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        Response details <ChevronDown size={14} aria-hidden="true" />
+      </button>
+      {open && (
+        <div ref={revealPanel} className="metrics">
+          <span><Clock size={14} aria-hidden="true" />
+            Response time: {(metrics.response_time_ms / 1000).toFixed(2)} s
+          </span>
+          <span><ArrowDownToLine size={14} aria-hidden="true" />
+            Input tokens: {metrics.input_tokens ?? "N/A"}
+          </span>
+          <span><ArrowUpFromLine size={14} aria-hidden="true" />
+            Output tokens: {metrics.output_tokens ?? "N/A"}
+          </span>
+          <span><Cable size={14} aria-hidden="true" /> API calls: {metrics.api_calls}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MessageActions({ content, onEdit, editDisabled, onCopyError }) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1600);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  async function copyMessage() {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+    } catch {
+      onCopyError("Could not copy the message.");
+    }
+  }
+
+  return (
+    <div className="message-actions">
+      <button type="button" aria-label="Copy message" onClick={copyMessage}>
+        {copied ? <Check size={15} /> : <Copy size={15} />}
+        <span className="message-tooltip" aria-hidden="true">{copied ? "Copied" : "Copy message"}</span>
+      </button>
+      {onEdit && (
+        <button type="button" aria-label="Edit message" onClick={onEdit} disabled={editDisabled}>
+          <Pencil size={15} />
+          <span className="message-tooltip" aria-hidden="true">Edit message</span>
+        </button>
+      )}
+      <span className="message-copy-status" role="status">{copied ? "Message copied" : ""}</span>
+    </div>
+  );
+}
+
+function timestampChatUpdate(changes) {
+  return { ...changes, updated: Date.now() };
+}
+
 function App() {
   const [theme, setTheme] = useState(() => {
     try {
@@ -198,8 +264,29 @@ function App() {
     }
   }
 
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia("(max-width: 768px)").matches);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const sidebarToggle = useRef(null);
+  const drawerOpen = mobileLayout && mobileSidebarOpen;
+  const sidebarOpen = mobileLayout ? mobileSidebarOpen : desktopSidebarOpen;
   const sidebarLabel = sidebarOpen ? "Close sidebar" : "Open sidebar";
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 768px)");
+    function update() {
+      setMobileLayout(media.matches);
+      setMobileSidebarOpen(false);
+    }
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  function closeDrawer() {
+    setMobileSidebarOpen(false);
+    sidebarToggle.current?.focus();
+  }
+
   const [projectDocs, setProjectDocs] = useState(new Map());
   const [models, setModels] = useState({});
   const [controls, setControls] = useState({});
@@ -271,7 +358,81 @@ function App() {
   }
 
   const [messages, setMessages] = useState([]);
+  const settingsDialog = useRef(null);
+  const [autoCapitalize, setAutoCapitalize] = useState(() => {
+    try {
+      return localStorage.getItem("veleri-auto-capitalize") !== "false";
+    } catch {
+      return true;
+    }
+  });
+
+  const [wallpaper, setWallpaper] = useState(() => {
+    try {
+      return localStorage.getItem("veleri-wallpaper") === "dots" ? "dots" : "gradient";
+    } catch {
+      return "gradient";
+    }
+  });
+
+  const wallpaperIdle = useRef(null);
+  useEffect(() => () => clearTimeout(wallpaperIdle.current), []);
+
+  function highlightWallpaper(event) {
+    if (event.pointerType === "touch") return;
+    const chat = event.currentTarget;
+    const { left, top } = chat.getBoundingClientRect();
+    chat.style.setProperty("--wallpaper-x", `${event.clientX - left}px`);
+    chat.style.setProperty("--wallpaper-y", `${event.clientY - top}px`);
+    chat.style.setProperty("--wallpaper-highlight", "1");
+    clearTimeout(wallpaperIdle.current);
+    wallpaperIdle.current = setTimeout(() => {
+      chat.style.removeProperty("--wallpaper-highlight");
+    }, 350);
+  }
+
+  function clearWallpaperHighlight(event) {
+    clearTimeout(wallpaperIdle.current);
+    event.currentTarget.style.removeProperty("--wallpaper-highlight");
+  }
+
+  function changeWallpaper(value) {
+    setWallpaper(value);
+    try {
+      localStorage.setItem("veleri-wallpaper", value);
+    } catch {
+      // The preference still applies for this session.
+    }
+  }
+
+  function changeAutoCapitalize(enabled) {
+    setAutoCapitalize(enabled);
+    try {
+      localStorage.setItem("veleri-auto-capitalize", String(enabled));
+    } catch {
+      // The preference still applies for this session.
+    }
+  }
+
+  function updateQuestion(input, composing = false) {
+    const original = input.value;
+    const capitalize = (value) => value.replace(/(^\s*|[.!?]\s+)(\p{Ll})/gu,
+      (_, prefix, letter) => prefix + letter.toUpperCase());
+    const next = autoCapitalize && !composing ? capitalize(original) : original;
+    if (next !== original) {
+      const start = capitalize(original.slice(0, input.selectionStart)).length;
+      const end = capitalize(original.slice(0, input.selectionEnd)).length;
+      const direction = input.selectionDirection;
+      input.value = next;
+      input.setSelectionRange(start, end, direction);
+    }
+    setQuestion(next);
+    setError("");
+  }
+
   const [question, setQuestion] = useState("");
+  const [messageEdit, setMessageEdit] = useState(null);
+  const composerInput = useRef(null);
 
   const [isLoading, setIsLoading] = useState(false);
   const { usage, setUsage, unavailable } = useDailyUsage(isLoading);
@@ -421,7 +582,7 @@ function App() {
         const uploaded = [...next];
         setAttachments(uploaded);
         setActiveId(id);
-        remember({ id, messages, attachments: uploaded, updated: Date.now() });
+        remember(timestampChatUpdate({ id, messages, attachments: uploaded }));
       }
     } catch (error) {
       setError(error.message);
@@ -429,6 +590,20 @@ function App() {
       pending.current = false;
       setUploading(false);
     }
+  }
+
+  function startMessageEdit(index) {
+    setMessageEdit({ index, draft: messageEdit?.draft ?? question });
+    setQuestion(messages[index].content);
+    setError("");
+    composerInput.current?.focus();
+  }
+
+  function cancelMessageEdit() {
+    setQuestion(messageEdit.draft);
+    setMessageEdit(null);
+    setError("");
+    composerInput.current?.focus();
   }
 
   async function sendMessage(event) {
@@ -440,23 +615,28 @@ function App() {
       return;
     }
 
+    const history = messageEdit ? messages.slice(0, messageEdit.index) : messages;
+    const requestAttachments = messageEdit && messages[messageEdit.index].files
+      ? attachments.filter(({ name }) => messages[messageEdit.index].files.includes(name))
+      : attachments;
     pending.current = true;
     const userMessage = {
       role: "user",
       content: text,
-      files: attachments.map((doc) => doc.name),
+      files: requestAttachments.map((doc) => doc.name),
     };
 
-    setMessages((previous) => [...previous, userMessage]);
-
-    setQuestion("");
+    if (!messageEdit) {
+      setMessages([...history, userMessage]);
+      setQuestion("");
+    }
     setError("");
     setIsLoading(true);
 
     try {
       const response = await fetch(`${API_URL}/chat`, {
         method: "POST",
-        signal: AbortSignal.timeout(240000),
+        signal: AbortSignal.timeout(300000),
         headers: {
           "Content-Type": "application/json",
         },
@@ -464,9 +644,9 @@ function App() {
           question: text,
           model: selectedModel,
           level,
-          attachments: attachments.map(({ name, text }) => ({ name, text })),
+          attachments: requestAttachments.map(({ name, text }) => ({ name, text })),
           use_project_documents: !messages.some((message) => message.excluded),
-          history: messages.filter((message) => !message.excluded).slice(-8).map(({ role, content }) => ({
+          history: history.filter((message) => !message.excluded).slice(-8).map(({ role, content }) => ({
             role, content: Array.from(content).slice(0, 2000).join(""),
           })),
         }),
@@ -489,6 +669,10 @@ function App() {
         );
       }
 
+      if (typeof data.answer !== "string" || !data.answer.trim() || data.truncated) {
+        throw new Error("The model returned an incomplete answer. Please try again.");
+      }
+
       const assistantMessage = {
         role: "assistant",
         content: data.answer,
@@ -496,11 +680,15 @@ function App() {
         metrics: data,
       };
 
-      const completed = [...messages, userMessage, assistantMessage];
+      const completed = [...history, userMessage, assistantMessage];
+      if (messageEdit) {
+        setMessageEdit(null);
+        setQuestion(messageEdit.draft);
+      }
       const id = activeId ?? crypto.randomUUID();
       setActiveId(id);
       setMessages(completed);
-      remember({ id, messages: completed, attachments, updated: Date.now() });
+      remember(timestampChatUpdate({ id, messages: completed, attachments }));
     } catch (error) {
       setMessages((previous) => previous.filter((message) => message !== userMessage));
       if (error.name === "TimeoutError") {
@@ -523,6 +711,7 @@ function App() {
   }
 
   function openChat(chat) {
+    setMessageEdit(null);
     setActiveId(chat.id);
     setMessages(chat.messages);
     setAttachments(chat.attachments);
@@ -530,7 +719,7 @@ function App() {
     if (Object.values(models).includes(model)) setSelectedModel(model);
     setQuestion("");
     setError("");
-    if (window.matchMedia("(max-width: 768px)").matches) setSidebarOpen(false);
+    if (drawerOpen) closeDrawer();
   }
 
   async function removeChat(chat) {
@@ -546,6 +735,7 @@ function App() {
   }
 
   function newChat() {
+    setMessageEdit(null);
     setActiveId(null);
     setSearch("");
     setMessages([]);
@@ -561,8 +751,20 @@ function App() {
   }
 
   return (
-    <div className="app" data-theme={dark ? "dark" : "light"}>
-      <div className="theme-picker">
+    <div className="app" data-theme={dark ? "dark" : "light"} data-wallpaper={wallpaper}
+      onKeyDown={(event) => {
+        if (drawerOpen && event.key === "Escape" && !event.defaultPrevented &&
+          !event.currentTarget.querySelector(".chat-menu:popover-open")) {
+          event.preventDefault();
+          closeDrawer();
+        }
+      }}>
+      <div className="theme-picker" inert={drawerOpen}>
+        <button type="button" className="settings-trigger" aria-label="Settings"
+          title="Settings" aria-haspopup="dialog" aria-controls="app-settings"
+          onClick={() => settingsDialog.current.showModal()}>
+          <Settings size={19} aria-hidden="true" />
+        </button>
         <Picker heading="Select theme" value={theme} onSelect={changeTheme}
           options={{ System: "system", Light: "light", Dark: "dark" }}
           icon={<ThemeIcon size={17} aria-hidden="true" />} />
@@ -570,20 +772,29 @@ function App() {
       <button
         type="button"
         className="sidebar-toggle"
+        ref={sidebarToggle}
         aria-controls="sidebar"
         aria-expanded={sidebarOpen}
         aria-label={sidebarLabel}
         title={sidebarLabel}
-        onClick={() => setSidebarOpen((open) => !open)}
+        onClick={() => {
+          if (!mobileLayout) setDesktopSidebarOpen((open) => !open);
+          else if (drawerOpen) closeDrawer();
+          else setMobileSidebarOpen(true);
+        }}
       >
         {sidebarOpen ? <PanelLeftClose size={20} /> : <PanelLeftOpen size={20} />}
       </button>
+      <div className="sidebar-scrim" data-open={drawerOpen} aria-hidden="true" onClick={closeDrawer} />
       <SidebarResize open={sidebarOpen}>
         <div className="brand">
           <span>VELERI Assistant</span>
         </div>
 
-        <button aria-label="New chat" className="new-chat" onClick={newChat} disabled={uploading || isLoading || !selectedModel}>
+        <button aria-label="New chat" className="new-chat" onClick={() => {
+          newChat();
+          if (drawerOpen) closeDrawer();
+        }} disabled={uploading || isLoading || !selectedModel}>
           <Plus size={18} />
           <span>New chat</span>
         </button>
@@ -672,12 +883,14 @@ function App() {
         <DailyUsage usage={usage} unavailable={unavailable} resetTime={resetTime} />
       </SidebarResize>
 
-      <main className="chat">
+      <main className="chat" inert={drawerOpen}
+        onPointerMove={wallpaper === "dots" ? highlightWallpaper : undefined}
+        onPointerLeave={wallpaper === "dots" ? clearWallpaperHighlight : undefined}>
         <section className="messages">
           <div className="conversation">
             {messages.length === 0 && (
               <div ref={reveal} className="welcome">
-                <Bot size={48} />
+                <div className="welcome-icon" aria-hidden="true"><Bot size={42} /></div>
                 <h1>How can I help you?</h1>
                 <p>Ask a question or explore your documents.</p>
               </div>
@@ -687,16 +900,21 @@ function App() {
               <div key={index} className={`message ${message.role}`}
                 ref={index === messages.length - 1 ? reveal : null}>
                 {message.role === "user" ? (
-                  <div className="user-bubble">
-                    {message.files?.map((name) => {
-                      const file = attachments.find((item) => item.name === name);
-                      return file && (
-                        <button className="sent-file" key={name} onClick={() => viewDocument(file)}>
-                          <FileText size={15} />{name}
-                        </button>
-                      );
-                    })}
-                    {message.content}
+                  <div className="user-message">
+                    <div className="user-bubble">
+                      {message.files?.map((name) => {
+                        const file = attachments.find((item) => item.name === name);
+                        return file && (
+                          <button className="sent-file" key={name} onClick={() => viewDocument(file)}>
+                            <FileText size={15} />{name}
+                          </button>
+                        );
+                      })}
+                      {message.content}
+                    </div>
+                    <MessageActions key={JSON.stringify([activeId, message.content])} content={message.content}
+                      onEdit={() => startMessageEdit(index)} editDisabled={isLoading || uploading}
+                      onCopyError={setError} />
                   </div>
                 ) : (
                   <div className="assistant-response">
@@ -726,14 +944,10 @@ function App() {
                       </div>
                     )}
 
-                    <div className="metrics">
-                      <span>
-                        {(message.metrics.response_time_ms / 1000).toFixed(2)} s
-                      </span>
-
-                      <span>{message.metrics.input_tokens ?? "N/A"} input</span>
-                      <span>{message.metrics.output_tokens ?? "N/A"} output</span>
-                      <span>{message.metrics.api_calls} API {message.metrics.api_calls === 1 ? "call" : "calls"}</span>
+                    <div className="response-actions">
+                      <MessageActions key={JSON.stringify([activeId, message.content])}
+                        content={message.content} onCopyError={setError} />
+                      <ResponseDetails metrics={message.metrics} />
                     </div>
 
                     {message.metrics.truncated && (
@@ -768,7 +982,7 @@ function App() {
                   <button
                     type="button"
                     aria-label={`Remove ${doc.name}`}
-                    disabled={uploading || isLoading}
+                    disabled={uploading || isLoading || Boolean(messageEdit)}
                     onClick={(event) => removeDocument(doc, performance.timeOrigin + event.timeStamp)}
                   >
                     <X size={15} />
@@ -779,6 +993,12 @@ function App() {
             </div>
           )}
           {limitNotice && <p className="limit-notice" role="status">{limitNotice}</p>}
+          {messageEdit && (
+            <div className="message-edit-notice">
+              <span>Editing a message. Sending replaces this message and everything after it.</span>
+              <button type="button" onClick={cancelMessageEdit} disabled={isLoading}>Cancel</button>
+            </div>
+          )}
           <form onSubmit={sendMessage}>
             <input
               ref={fileInput}
@@ -793,18 +1013,18 @@ function App() {
               className="attach"
               title="Attach documents (PDF, DOCX, TXT, MD, CSV, JSON)"
               aria-label="Attach documents"
-              disabled={uploading || isLoading || !selectedModel}
+              disabled={uploading || isLoading || Boolean(messageEdit) || !selectedModel}
               onClick={() => fileInput.current.click()}
             >
               <Plus size={23} />
             </button>
             <textarea
+              ref={composerInput}
               placeholder="Ask anything..."
               value={question}
-              onChange={(event) => {
-                setQuestion(event.target.value);
-                setError("");
-              }}
+              autoCapitalize={autoCapitalize ? "sentences" : "none"}
+              onChange={(event) => updateQuestion(event.currentTarget, event.nativeEvent.isComposing)}
+              onCompositionEnd={(event) => updateQuestion(event.currentTarget)}
               onKeyDown={(event) => {
                 if (
                   event.key === "Enter" &&
@@ -835,7 +1055,7 @@ function App() {
             />
             <button
               type="submit"
-              aria-label="Send message"
+              aria-label={messageEdit ? "Send edited message" : "Send message"}
               disabled={Boolean(limitNotice) || (!usage && !unavailable) || !question.trim() || uploading || isLoading || !selectedModel}
             >
               <ArrowUp size={21} />
@@ -859,6 +1079,29 @@ function App() {
           else setStorageError("");
         }}
       />
+      <dialog id="app-settings" ref={settingsDialog} className="preview-modal settings-modal" aria-labelledby="settings-title"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}>
+        <div className="document-viewer">
+          <header>
+            <strong id="settings-title">Settings</strong>
+            <button type="button" aria-label="Close settings" onClick={() => settingsDialog.current.close()}>
+              <X size={18} />
+            </button>
+          </header>
+          <label className="settings-option">
+            <span>Auto-capitalize</span>
+            <input type="checkbox" role="switch" checked={autoCapitalize}
+              onChange={(event) => changeAutoCapitalize(event.target.checked)} />
+          </label>
+          <div className="settings-option settings-wallpaper">
+            <span>Wallpaper</span>
+            <Picker heading="Select wallpaper" value={wallpaper} onSelect={changeWallpaper}
+              options={{ Gradient: "gradient", "Dot grid": "dots" }} />
+          </div>
+        </div>
+      </dialog>
       <dialog ref={dialog} className="preview-modal" aria-label={preview?.doc.name}
         onClose={closePreview}
         onClick={(event) => {
