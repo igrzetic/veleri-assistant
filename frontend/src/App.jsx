@@ -60,7 +60,8 @@ function DailyUsage({ usage, unavailable, resetTime }) {
   const percent = usage.limit > 0 ? Math.min(100, Math.max(0, 100 * used / usage.limit)) : 0;
   const precision = percent < 1 ? { maximumSignificantDigits: 2 } : { maximumFractionDigits: 2 };
   const percentageLabel = percent.toLocaleString("hr-HR", precision) + "%";
-  const summary = verified ? percentageLabel : "Unverified";
+  const syncing = usage.source === "pending";
+  const summary = verified ? percentageLabel : syncing ? `≈ ${percentageLabel}` : "Unverified";
   const source = usage.source === "cloudflare" ? "Cloudflare neurons"
     : usage.exhausted && usage.neurons < usage.limit ? "Quota confirmed by Cloudflare"
     : usage.source === "pending" ? "Analytics syncing"
@@ -87,13 +88,13 @@ function DailyUsage({ usage, unavailable, resetTime }) {
           <strong>Daily usage</strong>
           <span>{unavailable ? "Offline" : summary}</span>
         </span>
-        {verified && <span className="usage-track" aria-hidden="true" style={{ "--progress": `${percent}%` }}>
+        {(verified || syncing) && <span className="usage-track" aria-hidden="true" style={{ "--progress": `${percent}%` }}>
           {percent > 0 && <span />}
         </span>}
       </button>
       <div id="usage-details" hidden={!open}>
         <strong>{usage.exhausted ? "Daily limit reached" : "Daily usage"}</strong>
-        {!verified && <div>Account quota could not be confirmed.</div>}
+        {!verified && !syncing && <div>Account quota could not be confirmed.</div>}
         <div>{used.toLocaleString(undefined, { maximumFractionDigits: 2 })} / {usage.limit.toLocaleString()} neurons{!verified && " recorded locally"}</div>
         <div>{(usage.account_tokens ?? usage.tokens).toLocaleString()} {usage.account_tokens != null ? "account tokens" : "local tokens"}</div>
         {usage.exhausted && <div className="usage-reset">Resets {resetTime}</div>}
@@ -357,6 +358,7 @@ function App() {
     saveChat(chat).catch(() => setStorageError("Could not save chat on this device."));
   }
 
+  const draftAttachments = attachments.filter((doc) => doc.pending);
   const [messages, setMessages] = useState([]);
   const settingsDialog = useRef(null);
   const [autoCapitalize, setAutoCapitalize] = useState(() => {
@@ -495,7 +497,7 @@ function App() {
     messagesEndRef.current?.scrollIntoView({
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
     });
-  }, [messages, isLoading]);
+  }, [activeId, messages.length, isLoading]);
 
   const previews = useRef(new Map());
   const [preview, setPreview] = useState(null);
@@ -520,33 +522,39 @@ function App() {
     popup.addEventListener("pagehide", () => previews.current.delete(doc), { once: true });
   }
 
-  async function removeDocument(doc, timestamp) {
-    previews.current.get(doc)?.close();
-    previews.current.delete(doc);
-    const remaining = attachments.filter((item) => item !== doc);
-    setAttachments(remaining);
-    setError("");
-    const saved = chats.find((chat) => chat.id === activeId);
-    if (!saved?.attachments.includes(doc)) return;
-    // Older chats did not record which turn first included an attachment.
-    const first = messages.findIndex((message) => message.files?.includes(doc.name));
-    if (!messages.length && !remaining.length) {
-      try {
-        await deleteChat(saved.id);
-        setChats((previous) => previous.filter((item) => item.id !== saved.id));
-        setActiveId(null);
-      } catch {
-        setStorageError("Could not remove the saved document.");
+  async function deleteSavedDocuments(id, name) {
+    const query = name ? `?name=${encodeURIComponent(name)}` : "";
+    const response = await fetch(`${API_URL}/conversations/${id}/documents${query}`, { method: "DELETE" });
+    if (!response.ok) throw new Error("Could not remove the saved document.");
+  }
+
+  async function removeDocument(chat, doc, timestamp) {
+    if (!chat || pending.current) return;
+    pending.current = true;
+    try {
+      if (doc.stored) await deleteSavedDocuments(chat.id, doc.name);
+      previews.current.get(doc)?.close();
+      const remaining = chat.attachments.filter((item) => item.name !== doc.name);
+      const first = chat.messages.findIndex((message) => message.files?.includes(doc.name));
+      const updated = chat.messages.map((message, index) =>
+        first >= 0 && index >= first ? { ...message, excluded: true,
+          files: message.files?.filter((name) => name !== doc.name) } : message);
+      if (chat.id === activeId) {
+        setAttachments(remaining);
+        if (first >= 0) setMessages(updated);
       }
-      return;
+      if (!updated.length && !remaining.length) {
+        await deleteChat(chat.id);
+        setChats((previous) => previous.filter((item) => item.id !== chat.id));
+        if (activeId === chat.id) setActiveId(null);
+      } else {
+        remember({ ...chat, messages: updated, attachments: remaining, updated: timestamp });
+      }
+    } catch {
+      setStorageError("Could not remove the saved document.");
+    } finally {
+      pending.current = false;
     }
-    const updated = messages.map((message, index) => ({
-      ...message,
-      files: message.files?.filter((name) => name !== doc.name),
-      excluded: message.excluded || (first < 0 ? !messages.some((item) => item.files) : index >= first),
-    }));
-    setMessages(updated);
-    remember({ id: activeId, messages: updated, attachments: saved.attachments.filter((item) => item !== doc), updated: timestamp });
   }
 
   async function uploadFiles(event) {
@@ -578,7 +586,7 @@ function App() {
         if (next.reduce((sum, doc) => sum + doc.text.length, data.text.length) > 100000) {
           throw new Error("Attachments exceed 100,000 characters in total.");
         }
-        next.push({ ...data, file });
+        next.push({ ...data, file, pending: true });
         const uploaded = [...next];
         setAttachments(uploaded);
         setActiveId(id);
@@ -616,14 +624,14 @@ function App() {
     }
 
     const history = messageEdit ? messages.slice(0, messageEdit.index) : messages;
-    const requestAttachments = messageEdit && messages[messageEdit.index].files
-      ? attachments.filter(({ name }) => messages[messageEdit.index].files.includes(name))
-      : attachments;
+    const id = activeId ?? crypto.randomUUID();
+    const requestAttachments = messageEdit ? attachments.filter((doc) => !doc.pending) : attachments;
+    const turnFiles = messageEdit ? messages[messageEdit.index].files ?? [] : draftAttachments.map((doc) => doc.name);
     pending.current = true;
     const userMessage = {
       role: "user",
       content: text,
-      files: requestAttachments.map((doc) => doc.name),
+      files: turnFiles,
     };
 
     if (!messageEdit) {
@@ -634,7 +642,19 @@ function App() {
     setIsLoading(true);
 
     try {
-      const response = await fetch(`${API_URL}/chat`, {
+      async function storeDocuments(docs) {
+        if (!docs.length) return;
+        const result = await fetch(`${API_URL}/conversations/${id}/documents`, {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(docs.map(({ name, text }) => ({ name, text }))),
+        });
+        if (!result.ok) throw new Error("Could not save conversation documents.");
+        const saved = attachments.map((doc) => docs.includes(doc) ? { ...doc, stored: true } : doc);
+        setAttachments(saved);
+        remember(timestampChatUpdate({ id, messages, attachments: saved }));
+      }
+      await storeDocuments(requestAttachments.filter((doc) => !doc.stored));
+      const ask = () => fetch(`${API_URL}/chat`, {
         method: "POST",
         signal: AbortSignal.timeout(300000),
         headers: {
@@ -644,7 +664,8 @@ function App() {
           question: text,
           model: selectedModel,
           level,
-          attachments: requestAttachments.map(({ name, text }) => ({ name, text })),
+          chat_id: id,
+          document_names: requestAttachments.map((doc) => doc.name),
           use_project_documents: !messages.some((message) => message.excluded),
           history: history.filter((message) => !message.excluded).slice(-8).map(({ role, content }) => ({
             role, content: Array.from(content).slice(0, 2000).join(""),
@@ -652,6 +673,11 @@ function App() {
         }),
       });
 
+      let response = await ask();
+      if (response.status === 409 && requestAttachments.length) {
+        await storeDocuments(requestAttachments);
+        response = await ask();
+      }
       const data = await response.json();
 
       if (response.status === 429 && data.detail?.code === "daily_limit") {
@@ -685,10 +711,11 @@ function App() {
         setMessageEdit(null);
         setQuestion(messageEdit.draft);
       }
-      const id = activeId ?? crypto.randomUUID();
+      const saved = attachments.map((doc) => requestAttachments.includes(doc) ? { ...doc, stored: true, pending: false } : doc);
+      setAttachments(saved);
       setActiveId(id);
       setMessages(completed);
-      remember(timestampChatUpdate({ id, messages: completed, attachments }));
+      remember(timestampChatUpdate({ id, messages: completed, attachments: saved }));
     } catch (error) {
       setMessages((previous) => previous.filter((message) => message !== userMessage));
       if (error.name === "TimeoutError") {
@@ -714,7 +741,7 @@ function App() {
     setMessageEdit(null);
     setActiveId(chat.id);
     setMessages(chat.messages);
-    setAttachments(chat.attachments);
+    setAttachments(chat.attachments.map((doc) => ({ ...doc, pending: doc.pending ?? !chat.messages.length })));
     const model = chat.messages.at(-1)?.model;
     if (Object.values(models).includes(model)) setSelectedModel(model);
     setQuestion("");
@@ -725,6 +752,7 @@ function App() {
   async function removeChat(chat) {
     if (!window.confirm("Delete this conversation and its saved attachments?")) return;
     try {
+      if (chat.attachments.some((doc) => doc.stored)) await deleteSavedDocuments(chat.id);
       await deleteChat(chat.id);
       for (const doc of chat.attachments) previews.current.get(doc)?.close();
       setChats((previous) => previous.filter((item) => item.id !== chat.id));
@@ -850,14 +878,16 @@ function App() {
                     <div className="picker-heading">Documents</div>
                     {!chat.attachments.length && <div className="picker-heading">No saved attachments</div>}
                     {chat.attachments.map((doc) => (
-                      <button key={doc.name} title={doc.name}
+                      <div className="chat-document-row" key={doc.name}><button title={doc.name}
                         onClick={(event) => {
-                          event.currentTarget.parentElement.hidePopover();
+                          event.currentTarget.closest("[popover]").hidePopover();
                           viewDocument(doc);
                         }}>
                         <FileText size={16} />
                         <span>{doc.name}</span>
                       </button>
+                      <button disabled={isLoading || uploading} aria-label={`Remove ${doc.name} from conversation`}
+                        onClick={(event) => removeDocument(chat, doc, performance.timeOrigin + event.timeStamp)}><X size={15} /></button></div>
                     ))}
                     <button disabled={isLoading || uploading} onClick={(event) => {
                       event.currentTarget.parentElement.hidePopover();
@@ -929,10 +959,7 @@ function App() {
                       <div className="sources">
                         Sources used:
                         {message.metrics.documents.map((name) => {
-                          const files = messages[index - 1]?.files;
-                          const attached = files ? files.includes(name) : !message.excluded;
-                          const source = projectDocs.get(name) ??
-                            (attached && attachments.find((doc) => doc.name === name));
+                          const source = attachments.find((doc) => doc.name === name) ?? projectDocs.get(name);
                           return source ? (
                             <button type="button" key={name} onClick={() => viewDocument(source)}>
                               <FileText size={14} />{source.name}
@@ -971,9 +998,9 @@ function App() {
         </section>
 
         <footer ref={reveal} className="composer">
-          {(attachments.length > 0 || uploading) && (
+          {(draftAttachments.length > 0 || uploading) && (
             <div className="attachments" aria-live="polite">
-              {attachments.map((doc) => (
+              {draftAttachments.map((doc) => (
                 <div ref={reveal} className="attachment" key={doc.name}>
                   <button className="preview-file" title={doc.name} onClick={() => viewDocument(doc)}>
                     <FileText size={16} />
@@ -983,7 +1010,7 @@ function App() {
                     type="button"
                     aria-label={`Remove ${doc.name}`}
                     disabled={uploading || isLoading || Boolean(messageEdit)}
-                    onClick={(event) => removeDocument(doc, performance.timeOrigin + event.timeStamp)}
+                    onClick={(event) => removeDocument(chats.find((chat) => chat.id === activeId), doc, performance.timeOrigin + event.timeStamp)}
                   >
                     <X size={15} />
                   </button>
@@ -1032,7 +1059,21 @@ function App() {
                   !event.nativeEvent.isComposing
                 ) {
                   event.preventDefault();
-                  event.currentTarget.form.requestSubmit();
+                  const input = event.currentTarget;
+                  const before = input.value.slice(0, input.selectionStart);
+                  const line = before.slice(before.lastIndexOf("\n") + 1);
+                  const marker = /^([ \t]*)(\d{1,9})([.)])(?:[ \t]+(.*)|$)$/.exec(line);
+                  if (marker && !event.ctrlKey && !event.metaKey) {
+                    const continuing = Boolean(marker[4]?.trim());
+                    const insert = continuing ? `\n${marker[1]}${Number(marker[2]) + 1}${marker[3]} ` : "";
+                    const start = continuing ? input.selectionStart : before.length - line.length;
+                    if (input.value.length - (input.selectionEnd - start) + insert.length <= input.maxLength) {
+                      input.setRangeText(insert, start, input.selectionEnd, "end");
+                      updateQuestion(input);
+                    }
+                  } else {
+                    input.form.requestSubmit();
+                  }
                 }
               }}
               rows={1}

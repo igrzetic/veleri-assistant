@@ -1,4 +1,5 @@
-from typing import Literal
+from typing import Literal, Annotated
+from uuid import UUID
 import os
 import subprocess
 import sqlite3
@@ -18,10 +19,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 if __package__:
+    from . import conversation_documents
     from .documents import MAX_TEXT, extract_upload
     from .usage import account_usage, daily_usage
     from .chatbot import ACCOUNT_ID, API_TOKEN, MODEL, MODELS, PDFS, DailyLimitReached, MissingAnswer, ask_model, model_control
 else:
+    import conversation_documents
     from documents import MAX_TEXT, extract_upload
     from usage import account_usage, daily_usage
     from chatbot import ACCOUNT_ID, API_TOKEN, MODEL, MODELS, PDFS, DailyLimitReached, MissingAnswer, ask_model, model_control
@@ -35,7 +38,7 @@ app.add_middleware(
         "http://localhost:5173",
         "http://127.0.0.1:5173"
     ],
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Content-Type"]
 )
 
@@ -53,6 +56,8 @@ class HistoryMessage(BaseModel):
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    chat_id: UUID | None = None
+    document_names: list[str] = Field(default_factory=list, max_length=5)
     question: str = Field(min_length=1, max_length=4000)
     model: str = MODEL
     level: Literal["low", "medium", "high"] | None = None
@@ -136,6 +141,19 @@ def usage():
     return account_usage(ACCOUNT_ID, os.getenv("CLOUDFLARE_ANALYTICS_TOKEN") or API_TOKEN)
 
 
+@app.put("/conversations/{chat_id}/documents")
+def save_documents(chat_id: UUID, documents: Annotated[list[Attachment], Field(max_length=5)]):
+    if sum(len(doc.text) for doc in documents) > MAX_TEXT:
+        raise HTTPException(413, "Attachments exceed 100,000 characters in total.")
+    conversation_documents.save(chat_id, documents)
+    return {"saved": len(documents)}
+
+
+@app.delete("/conversations/{chat_id}/documents", status_code=204)
+def delete_documents(chat_id: UUID, name: str | None = None):
+    conversation_documents.remove(chat_id, name)
+
+
 @app.get("/models")
 def list_models():
     return {
@@ -167,11 +185,19 @@ def chat(body: Question):
         )
 
     try:
-        if sum(len(doc.text) for doc in body.attachments) > MAX_TEXT:
+        documents = [doc.model_dump() for doc in body.attachments]
+        if body.document_names:
+            if not body.chat_id or documents:
+                raise HTTPException(422, "Invalid conversation document reference.")
+            try:
+                documents = conversation_documents.read(body.chat_id, body.document_names)
+            except KeyError as error:
+                raise HTTPException(409, "Conversation documents need syncing.") from error
+        if sum(len(doc["text"]) for doc in documents) > MAX_TEXT:
             raise HTTPException(413, "Attachments exceed 100,000 characters in total.")
         return ask_model(
             body.question, body.model,
-            [doc.model_dump() for doc in body.attachments],
+            documents,
             [message.model_dump() for message in body.history],
             level=body.level,
             use_project_documents=body.use_project_documents,

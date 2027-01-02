@@ -497,7 +497,14 @@ from version control.
 ## Conversation Storage and Privacy
 
 Conversation history and saved attachments are stored in the
-browser using IndexedDB.
+browser using IndexedDB. On first send, the backend stores the extracted text
+in `backend/conversation_documents.sqlite3`, keyed by conversation ID and
+filename. Later messages reference those names. The composer clears sent
+attachments after a successful reply. Open the conversation menu to preview
+or remove a document. Deleting the conversation removes its saved documents.
+
+In the composer, Enter continues a numbered list. Press Enter on an empty
+item to finish the list, or Ctrl+Enter (Cmd+Enter on macOS) to send.
 
 Theme, wallpaper, auto-capitalization and model preferences are saved in
 local storage.

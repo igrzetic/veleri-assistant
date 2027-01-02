@@ -153,6 +153,8 @@
 .settings-trigger,
 .welcome-icon,
 .user-bubble,
+.attachment,
+.sent-file,
 .sources button,
 .sidebar-toggle[aria-expanded="false"],
 #usage-details {
@@ -167,6 +169,8 @@
 .settings-trigger,
 .welcome-icon,
 .user-bubble,
+.attachment,
+.sent-file,
 .sources button,
 .sidebar-toggle[aria-expanded="false"] {
   --glass-blur: 4px;
@@ -755,7 +759,7 @@ html::-webkit-scrollbar,
   max-width: 100%;
   padding: 5px 6px 5px 12px;
   border-radius: 20px;
-  background: var(--lens), var(--glass);
+  background: var(--lens), var(--control-glass);
   box-shadow:
     var(--edge),
     0 3px 10px var(--shadow);
@@ -2134,3 +2138,8 @@ html::-webkit-scrollbar,
   color: var(--text);
   font: inherit;
 }
+
+.chat-document-row { display: flex; align-items: center; }
+.chat-document-row button:first-child { flex: 1; min-width: 0; }
+.chat-document-row button:last-child { width: auto; }
+.sent-file { background: var(--lens), var(--control-glass); border-radius: 12px; }

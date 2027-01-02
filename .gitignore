@@ -30,3 +30,4 @@ dist/
 
 # Local academic documents
 /backend/documents/*.pdf
+/backend/conversation_documents.sqlite3*
